@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>Infinite Task Tree v1.16.0</title>
+  <title>Infinite Task Tree v1.17.0</title>
   <style>
     :root { --bg:#f1f5f9; --surface:#fff; --subtle:#f8fafc; --border:#e2e8f0; --primary:#4f46e5; --danger:#ef4444; --text:#0f172a; --muted:#64748b; }
     * { box-sizing:border-box; font-family:system-ui,-apple-system,sans-serif; }
@@ -445,7 +445,7 @@
   <header>
     <div class="brand">
       <div class="logo">🌈</div>
-      <div><h1>Infinite Task Tree <small style="font-size:.62em;color:#64748b">v1.16.0</small></h1><div class="sub">Root-Themed Task Blocks &bull; Directional Arrows &bull; Zoomable Free-Form Map</div></div>
+      <div><h1>Infinite Task Tree <small style="font-size:.62em;color:#64748b">v1.17.0</small></h1><div class="sub">Root-Themed Task Blocks &bull; Directional Arrows &bull; Zoomable Free-Form Map</div></div>
     </div>
     <div class="toolbar">
       <div class="switcher">
@@ -458,7 +458,7 @@
       </div>
       <button type="button" onclick="openChecklistLibrary()">☑ Checklists</button>
       <button type="button" onclick="openBin()" title="View and restore deleted tasks">🗑 Rubbish bin <span id="bin-count"></span></button>
-      <button type="button" onclick="cloudSignIn()">Cloud sign in</button><select id="workspace-select" aria-label="Task workspace" onchange="selectWorkspace(this.value)" style="max-width:190px;padding:7px;border-radius:8px"><option>My private tree</option></select><button type="button" onclick="shareWorkspace()">Share tree</button><button type="button" onclick="showMembers()">👥 Members</button><span id="online-count" class="pill" title="Connected users in this tree">● 0 online</span><button type="button" onclick="cloudSignOut()">Sign out</button><span id="cloud-status" class="pill">Cloud: signed out</span><button class="primary" onclick="downloadHtml()">Save HTML</button>
+      <button type="button" onclick="signInCloud()">Sign in</button><button type="button" onclick="signOutCloud()">Sign out</button><select id="workspace" aria-label="Workspace" onchange="changeWorkspace(this.value)" style="max-width:180px;padding:6px"><option>My tasks</option></select><button type="button" onclick="shareSelectedTask()">Share task</button><button type="button" onclick="openUserControl()">User Control</button><button type="button" onclick="showMembers()">Members</button><span id="cloud-state" class="pill">Cloud: not configured</span><button class="primary" onclick="downloadHtml()">Save HTML</button>
       <span id="status" class="pill" role="status" aria-live="polite">Saved</span>
       <button class="danger sm" type="button" onclick="resetApp()" title="Reset saved tasks after confirmation">Reset</button>
     </div>
@@ -621,8 +621,8 @@
 </div>
 
 <script src="/config.js"></script>
-  <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2/dist/umd/supabase.js"></script>
-  <script id="embedded-checklists" type="application/json">[]</script>
+<script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2/dist/umd/supabase.js"></script>
+<script id="embedded-checklists" type="application/json">[]</script>
 <script id="embedded-progress-history" type="application/json">{}</script>
 <script id="embedded-relationships" type="application/json">[]</script>
 <script id="embedded-data" type="application/json">
@@ -917,10 +917,9 @@ let checklistTaskId=null;
 let dragId = null, iconTargetId = null, activeCat = "All", reparentSourceId = null, zoomLevel = 1;
 
 function save() {
-  if(cloudUser&&workspaceRole==='viewer'){cloudLabel('read only: changes not saved');return;}
-  lastLocalEdit=Date.now();scheduleCloudSave();
-    if(cloudUser&&workspaceRole==='viewer'){cloudLabel('read only: changes not saved');return;}
-    scheduleCloudSave();
+  if(cloudSession&&workspaceRole==='viewer'&&!cloudLoading){cloudState('view only · edit not saved');return;}
+  cloudDirty=true;
+  if(cloudSession && !cloudLoading && workspaceRole!=='viewer') scheduleCloudSave();
   localStorage.setItem(KEY_DATA, JSON.stringify(mgr.tree));
   recordProgressSnapshot();
   saveRelationships();
@@ -3168,149 +3167,134 @@ function downloadHtml() {
   clone.querySelector('#embedded-progress-history').textContent=JSON.stringify(statsHistory).replace(/</g,'\u003c');
   clone.querySelector('#embedded-relationships').textContent=JSON.stringify(taskRelationships).replace(/</g,'\u003c');
   clone.querySelector("#embedded-data").textContent = "\n" + JSON.stringify(mgr.tree, null, 2) + "\n";
-  const a = document.createElement("a"); a.href = URL.createObjectURL(new Blob(["<!DOCTYPE html>\n" + clone.outerHTML], { type: "text/html" })); a.download = "task-tree-v1.16.0.html"; a.click();
+  const a = document.createElement("a"); a.href = URL.createObjectURL(new Blob(["<!DOCTYPE html>\n" + clone.outerHTML], { type: "text/html" })); a.download = "task-tree-v1.17.0.html"; a.click();
 }
 
 
-  // Cloud persistence: one private JSON document per authenticated user.
-  // Local storage is retained as a recovery backup, never overwritten before a successful cloud read.
-  let cloudClient=null, cloudUser=null, cloudTimer=null, cloudLoading=false, cloudRevision=null, workspaceOwner=null, workspaceRole="owner", cloudChannel=null, memberDirectory=[], presenceIds=new Set(), pendingRemote=false, lastLocalEdit=0;
-  const cloudLabel=message=>{const el=document.getElementById('cloud-status');if(el)el.textContent='Cloud: '+message;};
-  function cloudPayload(){return {tree:mgr.tree,deletedIds:[...mgr.delIds],bin:rubbishBin,relationships:taskRelationships,checklists:checklistTemplates,history:statsHistory,layoutModes,arrowDirection};}
-  function applyCloudPayload(d){
-    if(!d||!Array.isArray(d.tree))throw Error('Invalid cloud data');
-    mgr.tree=structuredClone(d.tree);mgr.delIds=new Set(d.deletedIds||[]);
-    rubbishBin=structuredClone(d.bin||[]);taskRelationships=structuredClone(d.relationships||[]);
-    checklistTemplates=structuredClone(d.checklists||[]);statsHistory=structuredClone(d.history||{});
-    if(d.layoutModes)layoutModes=d.layoutModes;
-    if(['parent','child','none'].includes(d.arrowDirection))arrowDirection=d.arrowDirection;
-    mgr.recalc();
-    // Local backup, with no cloud write triggered during initial hydration.
-    cloudLoading=true;save();cloudLoading=false;renderAll();
+// Cloud collaboration layer. Local storage remains a recovery copy.
+let db=null,cloudSession=null,cloudLoading=false,cloudDirty=false,saveTimer=null;
+let workspaceOwner=null,workspaceTask=null,workspaceRole='owner',workspaceVersion=0;
+let liveChannel=null,memberList=[],onlineIds=new Set();
+const cloudState=s=>{document.getElementById('cloud-state').textContent='Cloud: '+s;};
+function snapshot(){return {tree:mgr.tree,deletedIds:[...mgr.delIds],bin:rubbishBin,relationships:taskRelationships,checklists:checklistTemplates,history:statsHistory};}
+function hydrate(d){
+  if(!d||!Array.isArray(d.tree))throw Error('Invalid tree document');
+  cloudLoading=true;
+  mgr.tree=structuredClone(d.tree);mgr.delIds=new Set(d.deletedIds||[]);
+  rubbishBin=structuredClone(d.bin||[]);taskRelationships=structuredClone(d.relationships||[]);
+  checklistTemplates=structuredClone(d.checklists||[]);statsHistory=structuredClone(d.history||{});
+  mgr.recalc();save();renderAll();cloudDirty=false;cloudLoading=false;
+}
+async function startCloud(){
+  const cfg=window.TASK_TREE_SUPABASE;
+  if(!cfg?.url||!cfg?.anonKey||cfg.url.startsWith('YOUR_')||cfg.anonKey.startsWith('YOUR_')||!window.supabase)return cloudState('configure config.js');
+  db=window.supabase.createClient(cfg.url,cfg.anonKey);
+  const {data:{session}}=await db.auth.getSession();cloudSession=session;
+  if(session)await loadWorkspaces();else cloudState('signed out');
+  db.auth.onAuthStateChange((event,session)=>{
+    if(session?.user.id===cloudSession?.user.id)return;
+    cloudSession=session;if(session)setTimeout(loadWorkspaces,0);
+    else{db.removeChannel(liveChannel);liveChannel=null;cloudState('signed out');}
+  });
+}
+async function signInCloud(){
+  if(!db)return alert('Set config.js first.');
+  const email=prompt('Email for magic-link sign in');if(!email?.trim())return;
+  const {error}=await db.auth.signInWithOtp({email:email.trim(),options:{emailRedirectTo:location.origin}});
+  alert(error?error.message:'Check your email for the sign-in link.');
+}
+async function signOutCloud(){if(db){clearTimeout(saveTimer);await db.auth.signOut();cloudSession=null;cloudState('signed out');}}
+async function loadWorkspaces(){
+  if(!cloudSession)return;
+  const {data,error}=await db.rpc('itt_workspaces');if(error)return cloudState(error.message);
+  const selector=document.getElementById('workspace');selector.replaceChildren();
+  selector.add(new Option('My private tasks',cloudSession.user.id+'|'));
+  for(const item of data||[])selector.add(new Option('Shared: '+item.owner_email+' / '+item.task_title+' ('+item.access_role+')',item.owner_id+'|'+item.task_id));
+  workspaceOwner=cloudSession.user.id;workspaceTask=null;workspaceRole='owner';selector.value=workspaceOwner+'|';
+  await loadWorkspace();
+}
+async function changeWorkspace(value){
+  if(!cloudSession)return;
+  if(cloudDirty&&workspaceRole!=='viewer')await flushCloudSave();
+  const [owner,task]=value.split('|');workspaceOwner=owner;workspaceTask=task||null;
+  workspaceRole=owner===cloudSession.user.id?'owner':(document.getElementById('workspace').selectedOptions[0]?.textContent.match(/\((editor|viewer)\)/)?.[1]||'viewer');
+  await loadWorkspace();
+}
+async function loadWorkspace(){
+  if(!db||!workspaceOwner)return;
+  clearTimeout(saveTimer);cloudLoading=true;cloudState('loading');
+  const {data,error}=await db.rpc('itt_load',{p_owner:workspaceOwner,p_task:workspaceTask});
+  cloudLoading=false;
+  if(error){cloudState('load failed');alert(error.message);return;}
+  if(!data){cloudState('no cloud data');if(workspaceRole==='owner'&&confirm('Upload your current browser tasks to your private workspace?')){cloudDirty=true;await flushCloudSave();}return;}
+  workspaceVersion=data.version;hydrate(data.payload);cloudState(workspaceRole==='viewer'?'view only':'synced');
+  await subscribeLive();
+}
+function scheduleCloudSave(){clearTimeout(saveTimer);saveTimer=setTimeout(flushCloudSave,900);}
+async function flushCloudSave(){
+  if(!db||!cloudSession||!cloudDirty||cloudLoading||workspaceRole==='viewer')return;
+  clearTimeout(saveTimer);cloudState('saving');
+  const payload=snapshot();cloudDirty=false;
+  const {data,error}=await db.rpc('itt_save',{p_owner:workspaceOwner,p_task:workspaceTask,p_expected:workspaceVersion,p_payload:payload});
+  if(error){cloudDirty=true;cloudState('conflict or save error');alert('Cloud save stopped: '+error.message+'\nYour browser copy is preserved. Export Save HTML before reloading.');return;}
+  workspaceVersion=data;cloudState('saved');if(liveChannel)await liveChannel.send({type:'broadcast',event:'changed',payload:{version:data}});
+  if(cloudDirty)scheduleCloudSave();
+}
+async function subscribeLive(){
+  if(liveChannel)await db.removeChannel(liveChannel);
+  onlineIds=new Set();
+  const topic='itt:'+workspaceOwner+':'+(workspaceTask||'all');
+  await db.realtime.setAuth();
+  liveChannel=db.channel(topic,{config:{private:true,presence:{key:cloudSession.user.id}}})
+    .on('presence',{event:'sync'},()=>{onlineIds=new Set(Object.values(liveChannel.presenceState()).flat().map(x=>x.id));cloudState('live · '+onlineIds.size+' online');})
+    .on('broadcast',{event:'changed'},async()=>{if(cloudDirty||saveTimer)return cloudState('remote update available');await loadWorkspace();})
+    .subscribe(async status=>{if(status==='SUBSCRIBED')await liveChannel.track({id:cloudSession.user.id,email:cloudSession.user.email});});
+}
+async function shareSelectedTask(){
+  if(!cloudSession)return alert('Sign in first.');
+  if(workspaceRole!=='owner')return alert('Only owners can share their tasks.');
+  const tasks=mgr.allNodes();if(!tasks.length)return alert('Create a task first.');
+  const name=prompt('Enter the exact task title to share (including its subtasks):',tasks[0].title);
+  const task=tasks.find(t=>t.title===name);if(!task)return alert('Task not found.');
+  const email=prompt('Email of an existing registered user');if(!email?.trim())return;
+  const role=prompt('Permission: editor or viewer','viewer');if(!['editor','viewer'].includes(role))return;
+  await flushCloudSave();
+  const {error}=await db.rpc('itt_share',{p_task:task.id,p_email:email.trim(),p_role:role});
+  alert(error?'Share failed: '+error.message:'Shared successfully. Ask the user to refresh and select the shared task.');
+}
+async function showMembers(){
+  if(!cloudSession)return alert('Sign in first.');
+  const {data,error}=await db.rpc('itt_members',{p_owner:workspaceOwner,p_task:workspaceTask});
+  if(error)return alert(error.message);
+  alert((data||[]).map(m=>(onlineIds.has(m.user_id)?'🟢 Online':'⚪ Offline')+'  '+m.email+' ('+m.access_role+')').join('\n')||'No members');
+}
+async function openUserControl(){
+  if(!cloudSession)return alert('Sign in first.');
+  const {data,error}=await db.rpc('itt_admin_users');
+  if(error)return alert('Admin access required: '+error.message);
+  const overlay=document.createElement('div');overlay.className='parents-dialog open';overlay.style.zIndex='2147483646';
+  const panel=document.createElement('div');panel.className='parents-panel';panel.style.width='min(720px,96vw)';
+  const title=document.createElement('h2');title.textContent='User Control · Administrator';panel.append(title);
+  const close=document.createElement('button');close.textContent='Close';close.onclick=()=>overlay.remove();panel.append(close);
+  const description=document.createElement('p');description.textContent='Manage account access and permissions. Private tasks remain private to their owners.';panel.append(description);
+  for(const u of data||[]){
+    const row=document.createElement('div');row.style.cssText='border-top:1px solid #ddd;padding:10px;display:flex;flex-wrap:wrap;gap:8px;align-items:center';
+    const label=document.createElement('strong');label.textContent=u.email;label.style.flex='1 1 180px';row.append(label);
+    const admin=document.createElement('input');admin.type='checkbox';admin.checked=u.is_admin;admin.title='Administrator';
+    const enabled=document.createElement('input');enabled.type='checkbox';enabled.checked=u.enabled;enabled.title='Account enabled';
+    const sharing=document.createElement('input');sharing.type='checkbox';sharing.checked=u.can_share;sharing.title='May share tasks';
+    for(const [text,input] of [['Admin',admin],['Enabled',enabled],['Can share',sharing]]){const l=document.createElement('label');l.textContent=text+' ';l.append(input);row.append(l);}
+    const update=document.createElement('button');update.textContent='Save';update.onclick=async()=>{
+      const {error}=await db.rpc('itt_admin_update',{p_user:u.user_id,p_admin:admin.checked,p_enabled:enabled.checked,p_share:sharing.checked});
+      alert(error?error.message:'Updated');
+    };row.append(update);panel.append(row);
   }
-  function scheduleCloudSave(){
-    if(cloudLoading||!cloudClient||!cloudUser)return;
-    clearTimeout(cloudTimer);cloudTimer=setTimeout(()=>cloudSave(),1000);
-  }
-  async function cloudSave(){
-    if(!cloudClient||!cloudUser||cloudLoading)return;
-    cloudLabel('saving');
-    const snapshot=cloudPayload();
-    try{
-      const owner=workspaceOwner||cloudUser.id;const query=cloudClient.from('task_tree_documents');
-    const {error}=owner===cloudUser.id?await query.upsert({user_id:owner,data:snapshot,updated_at:new Date().toISOString()},{onConflict:'user_id'}):await query.update({data:snapshot,updated_at:new Date().toISOString()}).eq('user_id',owner);
-      if(error)throw error;cloudLabel('saved');
-      if(pendingRemote){pendingRemote=false;await cloudLoad();}
-    }catch(e){console.error(e);cloudLabel('save failed, local backup kept');}
-  }
-  async function cloudLoad(){
-    if(!cloudClient||!cloudUser)return;
-    clearTimeout(cloudTimer);cloudLoading=true;cloudLabel('loading');
-    try{
-      const {data,error}=await cloudClient.from('task_tree_documents').select('data').eq('user_id',workspaceOwner||cloudUser.id).maybeSingle();
-      if(error)throw error;
-      if(data){applyCloudPayload(data.data);cloudLabel('synced');}
-      else {cloudLabel('new account, local data not uploaded');
-        if(workspaceRole==='owner'&&confirm('No cloud document exists. Upload the tasks currently saved in this browser to your account?')){cloudLoading=false;await cloudSave();}}
-    }catch(e){console.error(e);cloudLabel('load failed, local backup kept');}
-    finally{cloudLoading=false;}
-  }
-  async function initializeCloud(){
-    const cfg=window.TASK_TREE_SUPABASE;
-    if(!cfg?.url||!cfg?.anonKey||cfg.url.startsWith('YOUR_')||cfg.anonKey.startsWith('YOUR_')||!window.supabase){cloudLabel('not configured');return;}
-    cloudClient=window.supabase.createClient(cfg.url,cfg.anonKey);
-    const {data:{session}}=await cloudClient.auth.getSession();
-    cloudUser=session?.user||null;
-    if(cloudUser){workspaceOwner=cloudUser.id;await refreshWorkspaces();await cloudLoad();await refreshMemberDirectory();subscribeWorkspace();}else cloudLabel('signed out');
-    cloudClient.auth.onAuthStateChange((event,session)=>{
-      const next=session?.user||null;
-      if(next?.id===cloudUser?.id)return;
-      cloudUser=next;
-      if(next){workspaceOwner=next.id;workspaceRole='owner';setTimeout(async()=>{await refreshWorkspaces();await cloudLoad();await refreshMemberDirectory();subscribeWorkspace();},0);}else{cloudChannel?.unsubscribe();cloudLabel('signed out');}
-    });
-  }
-  async function refreshWorkspaces(){
-    if(!cloudUser)return;
-    const select=document.getElementById('workspace-select');select.replaceChildren();
-    const own=new Option('My private tree',cloudUser.id);select.add(own);
-    const {data,error}=await cloudClient.rpc('list_shared_trees');
-    if(error){console.error(error);cloudLabel('workspace list failed');return;}
-    for(const row of data||[])select.add(new Option('Shared: '+row.owner_email+' ('+row.access_role+')',row.owner_id));
-    select.value=workspaceOwner||cloudUser.id;
-  }
-  async function selectWorkspace(id){
-    if(!cloudUser||!id||id===workspaceOwner)return;
-    if(cloudTimer){clearTimeout(cloudTimer);cloudTimer=null;await cloudSave();}
-    workspaceOwner=id;pendingRemote=false;
-    if(id===cloudUser.id)workspaceRole='owner';
-    else{
-      const {data}=await cloudClient.rpc('list_shared_trees');
-      workspaceRole=(data||[]).find(x=>x.owner_id===id)?.access_role||'viewer';
-    }
-    await cloudLoad();await refreshMemberDirectory();subscribeWorkspace();
-    cloudLabel(workspaceRole==='viewer'?'read only':'synced ('+workspaceRole+')');
-  }
-  async function shareWorkspace(){
-    if(!cloudUser)return alert('Sign in first.');
-    if(workspaceOwner!==cloudUser.id)return alert('Only the tree owner can invite collaborators.');
-    const email=prompt('Invite an existing registered user by email:');if(!email?.trim())return;
-    const role=prompt('Access level: editor or viewer','editor');if(!['editor','viewer'].includes(role))return alert('Choose editor or viewer.');
-    const {error}=await cloudClient.rpc('share_my_tree',{invite_email:email.trim(),invite_role:role});
-    if(error)alert('Sharing failed: '+error.message);else alert('Access granted. The collaborator can select your tree after signing in or refreshing.');
-  }
-  async function refreshMemberDirectory(){
-    if(!cloudClient||!workspaceOwner)return;
-    const {data,error}=await cloudClient.rpc('list_tree_members',{tree_owner:workspaceOwner});
-    if(error){console.warn(error);memberDirectory=[];return;}
-    memberDirectory=data||[];updatePresenceDisplay();
-  }
-  function updatePresenceDisplay(){
-    const active=presenceIds.size;
-    document.getElementById('online-count').textContent='● '+active+' online';
-    document.getElementById('online-count').title='Users connected to this tree: '+active;
-  }
-  async function showMembers(){
-    if(!cloudUser)return alert('Sign in first.');
-    await refreshMemberDirectory();
-    const lines=memberDirectory.map(m=>((presenceIds.has(m.member_id))?'🟢 Online':'⚪ Offline')+' · '+m.member_email+' · '+m.access_role);
-    alert('Tree members\n\n'+(lines.join('\n')||'No members available')+'\n\nOnline means connected to this tree now, not general account activity.');
-  }
-  async function subscribeWorkspace(){
-    if(!cloudClient||!workspaceOwner)return;
-    if(cloudChannel)await cloudClient.removeChannel(cloudChannel);
-    presenceIds=new Set();updatePresenceDisplay();
-    // Private channel authorization prevents unrelated signed-in users joining presence.
-    await cloudClient.realtime.setAuth();
-    cloudChannel=cloudClient.channel('tree:'+workspaceOwner,{config:{private:true,presence:{key:cloudUser.id}}})
-      .on('presence',{event:'sync'},()=>{
-        const state=cloudChannel.presenceState();
-        presenceIds=new Set(Object.values(state).flat().map(x=>x.user_id).filter(Boolean));
-        updatePresenceDisplay();
-      })
-      .on('postgres_changes',{
-        event:'*',schema:'public',table:'task_tree_documents',filter:'user_id=eq.'+workspaceOwner
-      },async()=>{
-        if(cloudLoading)return;
-        if(cloudTimer||Date.now()-lastLocalEdit<1500){pendingRemote=true;return;}
-        await cloudLoad();
-      }).subscribe(async status=>{
-        if(status==='SUBSCRIBED'){
-          await cloudChannel.track({user_id:cloudUser.id,email:cloudUser.email,joined_at:new Date().toISOString()});
-          cloudLabel('live ('+workspaceRole+')');
-        }else if(status==='CHANNEL_ERROR'||status==='TIMED_OUT')cloudLabel('realtime disconnected');
-      });
-  }
-  async function cloudSignIn(){
-    if(!cloudClient)return alert('Configure config.js with your Supabase URL and publishable key first.');
-    const email=prompt('Email for Supabase magic-link sign in:');if(!email?.trim())return;
-    const {error}=await cloudClient.auth.signInWithOtp({email:email.trim(),options:{emailRedirectTo:location.origin}});
-    if(error)alert(error.message);else alert('Check your email for the sign-in link.');
-  }
-  async function cloudSignOut(){if(cloudClient){clearTimeout(cloudTimer);await cloudClient.auth.signOut();cloudUser=null;workspaceOwner=null;cloudChannel?.unsubscribe();cloudLabel('signed out');}}
+  overlay.append(panel);(document.fullscreenElement||document.body).append(overlay);
+}
 
 recordProgressSnapshot();
 renderAll();
-initializeCloud();
+startCloud();
 document.getElementById("payload").textContent = JSON.stringify(mgr.toSql(), null, 2);
 </script>
 </body>

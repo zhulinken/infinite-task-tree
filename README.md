@@ -1,21 +1,28 @@
-# Infinite Task Tree v1.16.0, live collaboration + presence
+# Infinite Task Tree v1.17.0: Admin + selective task sharing
 
-## Step-by-step deployment
-1. **Back up** your original app: open it in the browser with your saved data and click Save HTML. The ZIP contains example tasks, not your existing browser data.
-2. Create a project at https://supabase.com/dashboard. Save its Project URL and **publishable** API key from Connect / Project Settings > API Keys. Never use a secret or service-role key in browser code.
-3. In Supabase **SQL Editor**, paste and run the complete `schema.sql`. For an existing v1.15 deployment, run the full script too. If a policy already exists, drop the named Realtime policies before rerunning that portion.
-4. Supabase **Authentication > Providers > Email**: enable Email OTP/magic link. Later configure Authentication > URL Configuration: Site URL and Redirect URLs to the final Vercel URL.
-5. In Supabase **Database > Publications**, enable `task_tree_documents` under `supabase_realtime`. Realtime Postgres Changes requires this publication, read permissions and RLS.
-6. Edit `config.js`: replace `YOUR_SUPABASE_PROJECT_URL` and `YOUR_SUPABASE_PUBLISHABLE_KEY` with the actual values.
-7. Extract the ZIP. Push `index.html`, `config.js`, `schema.sql`, `vercel.json`, `README.md` to a GitHub repository. In Vercel > Add New > Project, import repository, select Framework Preset **Other**, leave Build Command blank and Output Directory `.`. Deploy.
-8. Copy Vercel's production URL into Supabase Authentication > URL Configuration, then open the site and sign in by email magic link.
-9. Ask a second person to sign in once. As owner, click **Share tree**, enter their email, choose `editor` or `viewer`. They refresh and select your shared tree from the workspace dropdown.
-10. Both users select the same tree. Click **Members** to see online/offline and edit a task on device A; verify device B updates without refresh after cloud save (typically about 1 second plus network time).
+This is an **initial integration build**, not a production-verified deployment. It retains the original HTML task views and adds a cloud authentication layer, private workspaces, task-subtree sharing, administrator controls, and optimistic document revisions.
 
-## Important behavior
-- Presence shows users currently connected to the selected tree; offline means no live connection to that tree, not necessarily signed out of the app. Presence status is not an account-wide activity tracker.
-- Cloud updates are debounced 1 second. Realtime notifies connected users and reloads the saved document. This is near-real-time, not per-keystroke character collaboration.
-- Current storage is a whole-document last-write-wins JSON snapshot. Simultaneous editing can overwrite changes; the pending-edit guard only reduces this risk. Use sequential edits until versioned conflict handling is implemented.
-- Each user's private tree may be shared as a whole, not individual branches. The UI for viewers may show temporary local edits, but Supabase RLS blocks saving them.
-- Realtime channels are private with membership-based authorization. Do not switch them to public channels, which would leak online presence.
-- No deployed end-to-end test has been performed. JavaScript syntax was checked locally.
+## Setup
+1. Back up your existing tasks using **Save HTML** in the original app before switching. The packaged HTML includes embedded example tasks; it does **not** automatically import browser-local tasks from a different origin.
+2. In Supabase SQL Editor, run `schema.sql` in your project. This creates new `itt_*` tables/functions and does not replace the older `task_tree_documents` tables.
+3. Set `config.js` `anonKey` to your **publishable** key (`sb_publishable_...`). The URL has already been set to the project URL you supplied. Do not put a secret or service-role key in this file.
+4. Enable Email authentication (normally enabled by default). In Supabase Authentication > URL Configuration set your Vercel production URL as Site URL and Redirect URL.
+5. Upload `index.html`, `config.js`, `vercel.json` to the root of a GitHub repository and import it into Vercel (Framework: Other, no build command, output directory `.`). The SQL and README may also be kept in the repository.
+6. Open the deployed app, click **Sign in**, follow the magic link. On first use, accept the prompt to upload the current browser tasks if appropriate.
+7. To make your account administrator, run this in Supabase SQL Editor **after signing in once**, replacing the email with your own:
+
+   ```sql
+   update public.itt_profiles set is_admin=true
+   where user_id=(select id from auth.users where email='YOUR_EMAIL@example.com');
+   ```
+8. Click **User Control** to manage Admin, Enabled, and Can share privileges. A disabled user is denied database RPC access, though a previously opened browser may still display cached data.
+9. To share a task: the recipient signs in once; the owner clicks **Share task**, enters the exact task title, recipient email and `viewer` or `editor`. Recipient refreshes and chooses the shared subtree from the workspace selector.
+
+## Design and limitations
+- Each account has one private tree. Sharing grants access to the selected task **and its descendants**, not the whole tree. A shared subtree appears as its own workspace.
+- Editors can update the shared subtree. Viewer writes are blocked in the database. The original UI does not fully disable all controls for viewers, so temporary unsaved changes may be visible until reload.
+- The SQL uses revision checks: concurrent saves with a stale revision are rejected rather than silently overwriting another person's document. Export Save HTML before reloading after a conflict.
+- **Realtime presence and broadcast are experimental**. Both users must open the same workspace topic to see online status and broadcasts. Owner's full-tree workspace and recipient's shared-subtree workspace are different topics, so automatic cross-workspace updates are not guaranteed. Reload the shared workspace to fetch the latest data.
+- Sharing the task's subtree does not include separate cross-tree relationships, global checklist templates, or full progress history. Shared task-local checklists remain in the task JSON.
+- The original app stores personal browser state in localStorage; switching accounts in the same browser can overwrite that local backup. Use separate browser profiles for testing and keep exported backups.
+- The backend SQL has not been executed against your live Supabase project, and browser end-to-end collaboration has not been verified. JavaScript syntax was checked locally.
