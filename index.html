@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>Infinite Task Tree v1.17.0</title>
+  <title>Infinite Task Tree v1.18.0</title>
   <style>
     :root { --bg:#f1f5f9; --surface:#fff; --subtle:#f8fafc; --border:#e2e8f0; --primary:#4f46e5; --danger:#ef4444; --text:#0f172a; --muted:#64748b; }
     * { box-sizing:border-box; font-family:system-ui,-apple-system,sans-serif; }
@@ -445,7 +445,7 @@
   <header>
     <div class="brand">
       <div class="logo">🌈</div>
-      <div><h1>Infinite Task Tree <small style="font-size:.62em;color:#64748b">v1.17.0</small></h1><div class="sub">Root-Themed Task Blocks &bull; Directional Arrows &bull; Zoomable Free-Form Map</div></div>
+      <div><h1>Infinite Task Tree <small style="font-size:.62em;color:#64748b">v1.18.0</small></h1><div class="sub">Root-Themed Task Blocks &bull; Directional Arrows &bull; Zoomable Free-Form Map</div></div>
     </div>
     <div class="toolbar">
       <div class="switcher">
@@ -618,6 +618,18 @@
   <div id="icon-tabs" class="tabs"></div>
   <div id="icon-grid" class="grid"></div>
   <div class="custom-row"><input id="custom-emoji" maxlength="4" placeholder="Or paste emoji..." /><button class="sm primary" onclick="setCustomIcon()">Set</button></div>
+</div>
+<div id="auth-dialog" class="parents-dialog" aria-hidden="true" role="dialog" aria-modal="true" aria-labelledby="auth-title">
+  <div class="parents-panel" style="width:min(420px,96vw)">
+    <div class="parents-head"><strong id="auth-title">Sign in to Infinite Task Tree</strong><button type="button" onclick="closeAuthDialog()">✕</button></div>
+    <form onsubmit="submitPasswordSignIn(event)" style="display:grid;gap:10px;margin-top:16px">
+      <label>Username<input id="auth-username" required autocomplete="username" autocapitalize="none" style="display:block;width:100%;margin-top:4px;padding:8px;border:1px solid #cbd5e1;border-radius:8px"></label>
+      <label>Password<input id="auth-password" type="password" required autocomplete="current-password" style="display:block;width:100%;margin-top:4px;padding:8px;border:1px solid #cbd5e1;border-radius:8px"></label>
+      <p id="auth-message" class="parents-tip" aria-live="polite"></p>
+      <button type="submit" class="primary">Sign in</button>
+    </form>
+    <div class="parents-bottom"><button type="button" class="sm" onclick="sendLegacySignInLink()">Use an email sign-in link (existing account)</button></div>
+  </div>
 </div>
 
 <script src="/config.js"></script>
@@ -3167,7 +3179,7 @@ function downloadHtml() {
   clone.querySelector('#embedded-progress-history').textContent=JSON.stringify(statsHistory).replace(/</g,'\u003c');
   clone.querySelector('#embedded-relationships').textContent=JSON.stringify(taskRelationships).replace(/</g,'\u003c');
   clone.querySelector("#embedded-data").textContent = "\n" + JSON.stringify(mgr.tree, null, 2) + "\n";
-  const a = document.createElement("a"); a.href = URL.createObjectURL(new Blob(["<!DOCTYPE html>\n" + clone.outerHTML], { type: "text/html" })); a.download = "task-tree-v1.17.0.html"; a.click();
+  const a = document.createElement("a"); a.href = URL.createObjectURL(new Blob(["<!DOCTYPE html>\n" + clone.outerHTML], { type: "text/html" })); a.download = "task-tree-v1.18.0.html"; a.click();
 }
 
 
@@ -3197,11 +3209,32 @@ async function startCloud(){
     else{db.removeChannel(liveChannel);liveChannel=null;cloudState('signed out');}
   });
 }
-async function signInCloud(){
+function signInCloud(){
   if(!db)return alert('Set config.js first.');
-  const email=prompt('Email for magic-link sign in');if(!email?.trim())return;
-  const {error}=await db.auth.signInWithOtp({email:email.trim(),options:{emailRedirectTo:location.origin}});
-  alert(error?error.message:'Check your email for the sign-in link.');
+  const dialog=document.getElementById('auth-dialog');dialog.classList.add('open');dialog.setAttribute('aria-hidden','false');
+  document.getElementById('auth-message').textContent='';
+  document.getElementById('auth-username').focus();
+}
+function closeAuthDialog(){
+  const dialog=document.getElementById('auth-dialog');dialog.classList.remove('open');dialog.setAttribute('aria-hidden','true');
+  document.getElementById('auth-password').value='';
+}
+async function submitPasswordSignIn(event){
+  event.preventDefault();
+  const cfg=window.TASK_TREE_SUPABASE,username=document.getElementById('auth-username').value.trim().toLowerCase(),password=document.getElementById('auth-password').value;
+  const email=username.includes('@')?username:`${username}@${cfg.usernameDomain||'itt.local'}`;
+  try{
+    const {error}=await db.auth.signInWithPassword({email,password});
+    if(error){document.getElementById('auth-message').textContent=error.message;return;}
+    closeAuthDialog();
+  }catch(error){document.getElementById('auth-message').textContent=error.message||'Sign-in failed unexpectedly.';}
+}
+async function sendLegacySignInLink(){
+  const email=prompt('Email for existing-account sign-in link');if(!email?.trim())return;
+  try{
+    const {error}=await db.auth.signInWithOtp({email:email.trim(),options:{emailRedirectTo:location.origin}});
+    document.getElementById('auth-message').textContent=error?error.message:'Check your email for the sign-in link.';
+  }catch(error){document.getElementById('auth-message').textContent=error.message||'Unable to send the sign-in link.';}
 }
 async function signOutCloud(){if(db){clearTimeout(saveTimer);await db.auth.signOut();cloudSession=null;cloudState('signed out');}}
 async function loadWorkspaces(){
@@ -3209,7 +3242,7 @@ async function loadWorkspaces(){
   const {data,error}=await db.rpc('itt_workspaces');if(error)return cloudState(error.message);
   const selector=document.getElementById('workspace');selector.replaceChildren();
   selector.add(new Option('My private tasks',cloudSession.user.id+'|'));
-  for(const item of data||[])selector.add(new Option('Shared: '+item.owner_email+' / '+item.task_title+' ('+item.access_role+')',item.owner_id+'|'+item.task_id));
+  for(const item of data||[])selector.add(new Option('Shared: '+item.owner_username+' / '+item.task_title+' ('+item.access_role+')',item.owner_id+'|'+item.task_id));
   workspaceOwner=cloudSession.user.id;workspaceTask=null;workspaceRole='owner';selector.value=workspaceOwner+'|';
   await loadWorkspace();
 }
@@ -3256,7 +3289,7 @@ async function shareSelectedTask(){
   const tasks=mgr.allNodes();if(!tasks.length)return alert('Create a task first.');
   const name=prompt('Enter the exact task title to share (including its subtasks):',tasks[0].title);
   const task=tasks.find(t=>t.title===name);if(!task)return alert('Task not found.');
-  const email=prompt('Email of an existing registered user');if(!email?.trim())return;
+  const email=prompt('Username of an existing registered user');if(!email?.trim())return;
   const role=prompt('Permission: editor or viewer','viewer');if(!['editor','viewer'].includes(role))return;
   await flushCloudSave();
   const {error}=await db.rpc('itt_share',{p_task:task.id,p_email:email.trim(),p_role:role});
@@ -3266,7 +3299,7 @@ async function showMembers(){
   if(!cloudSession)return alert('Sign in first.');
   const {data,error}=await db.rpc('itt_members',{p_owner:workspaceOwner,p_task:workspaceTask});
   if(error)return alert(error.message);
-  alert((data||[]).map(m=>(onlineIds.has(m.user_id)?'🟢 Online':'⚪ Offline')+'  '+m.email+' ('+m.access_role+')').join('\n')||'No members');
+  alert((data||[]).map(m=>(onlineIds.has(m.user_id)?'🟢 Online':'⚪ Offline')+'  '+m.username+' ('+m.access_role+')').join('\n')||'No members');
 }
 async function openUserControl(){
   if(!cloudSession)return alert('Sign in first.');
@@ -3276,10 +3309,26 @@ async function openUserControl(){
   const panel=document.createElement('div');panel.className='parents-panel';panel.style.width='min(720px,96vw)';
   const title=document.createElement('h2');title.textContent='User Control · Administrator';panel.append(title);
   const close=document.createElement('button');close.textContent='Close';close.onclick=()=>overlay.remove();panel.append(close);
-  const description=document.createElement('p');description.textContent='Manage account access and permissions. Private tasks remain private to their owners.';panel.append(description);
+  const description=document.createElement('p');description.textContent='Create username/password accounts and manage administrator, enabled, and task-sharing permissions. Deleting an account also deletes its private task tree and shared access.';panel.append(description);
+  const createForm=document.createElement('form');createForm.style.cssText='display:flex;flex-wrap:wrap;gap:8px;padding:12px 0';
+  const newUsername=document.createElement('input');newUsername.required=true;newUsername.minLength=3;newUsername.maxLength=32;newUsername.pattern='[A-Za-z0-9][A-Za-z0-9._-]{2,31}';newUsername.autocomplete='username';newUsername.placeholder='Username';newUsername.setAttribute('aria-label','New username');newUsername.style.flex='1 1 160px';
+  const newPassword=document.createElement('input');newPassword.required=true;newPassword.minLength=6;newPassword.type='password';newPassword.autocomplete='new-password';newPassword.placeholder='Password (6+ characters)';newPassword.setAttribute('aria-label','New password');newPassword.style.flex='1 1 190px';
+  const createButton=document.createElement('button');createButton.type='submit';createButton.textContent='Create user';createButton.className='primary';
+  createForm.append(newUsername,newPassword,createButton);
+  createForm.onsubmit=async event=>{
+    event.preventDefault();createButton.disabled=true;
+    try{
+      const response=await fetch('/api/admin/users',{method:'POST',headers:{'Content-Type':'application/json',Authorization:'Bearer '+cloudSession.access_token},body:JSON.stringify({username:newUsername.value,password:newPassword.value})});
+      const result=await response.json();
+      if(!response.ok)throw Error(result.error||'Unable to create user.');
+      overlay.remove();alert('Account created for '+result.username+'. Share the username and password securely.');await openUserControl();
+    }catch(error){alert(error.message||'Unable to create user.');}
+    finally{createButton.disabled=false;}
+  };
+  panel.append(createForm);
   for(const u of data||[]){
     const row=document.createElement('div');row.style.cssText='border-top:1px solid #ddd;padding:10px;display:flex;flex-wrap:wrap;gap:8px;align-items:center';
-    const label=document.createElement('strong');label.textContent=u.email;label.style.flex='1 1 180px';row.append(label);
+    const label=document.createElement('strong');label.textContent=u.username;label.style.flex='1 1 180px';row.append(label);
     const admin=document.createElement('input');admin.type='checkbox';admin.checked=u.is_admin;admin.title='Administrator';
     const enabled=document.createElement('input');enabled.type='checkbox';enabled.checked=u.enabled;enabled.title='Account enabled';
     const sharing=document.createElement('input');sharing.type='checkbox';sharing.checked=u.can_share;sharing.title='May share tasks';
@@ -3288,6 +3337,34 @@ async function openUserControl(){
       const {error}=await db.rpc('itt_admin_update',{p_user:u.user_id,p_admin:admin.checked,p_enabled:enabled.checked,p_share:sharing.checked});
       alert(error?error.message:'Updated');
     };row.append(update);panel.append(row);
+    const controls=document.createElement('div');controls.style.cssText='display:flex;flex-wrap:wrap;gap:8px;padding:0 10px 10px;border-bottom:1px solid #ddd';
+    const password=document.createElement('input');password.type='password';password.minLength=6;password.autocomplete='new-password';password.placeholder='New password (6+ characters)';password.setAttribute('aria-label','New password for '+u.username);password.style.flex='1 1 200px';
+    const reset=document.createElement('button');reset.type='button';reset.textContent='Reset password';reset.onclick=async()=>{
+      if(password.value.length<6)return alert('Password must be at least 6 characters.');
+      reset.disabled=true;
+      try{
+        const response=await fetch('/api/admin/users',{method:'PATCH',headers:{'Content-Type':'application/json',Authorization:'Bearer '+cloudSession.access_token},body:JSON.stringify({user_id:u.user_id,password:password.value})});
+        const result=await response.json();if(!response.ok)throw Error(result.error||'Unable to reset password.');
+        password.value='';alert('Password reset. The user can now sign in with their username.');
+      }catch(error){alert(error.message||'Unable to reset password.');}
+      finally{reset.disabled=false;}
+    };
+    controls.append(password,reset);
+    if(u.user_id!==cloudSession.user.id){
+      const remove=document.createElement('button');remove.type='button';remove.textContent='Delete account';remove.className='danger';
+      remove.onclick=async()=>{
+        if(!confirm(`Delete ${u.username}, their private task tree, and all their shared access? This cannot be undone.`))return;
+        remove.disabled=true;
+        try{
+          const response=await fetch('/api/admin/users',{method:'DELETE',headers:{'Content-Type':'application/json',Authorization:'Bearer '+cloudSession.access_token},body:JSON.stringify({user_id:u.user_id})});
+          const result=await response.json();if(!response.ok)throw Error(result.error||'Unable to delete account.');
+          overlay.remove();await openUserControl();
+        }catch(error){alert(error.message||'Unable to delete account.');}
+        finally{remove.disabled=false;}
+      };
+      controls.append(remove);
+    }
+    panel.append(controls);
   }
   overlay.append(panel);(document.fullscreenElement||document.body).append(overlay);
 }
